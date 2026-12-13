@@ -33,6 +33,25 @@ int main(void){
   pkt[1]=0; CHECK(!ntp_compute(pkt,48,t0,t3,&off,&dl)); pkt[1]=2;
   pkt[0]=0xE4; CHECK(!ntp_compute(pkt,48,t0,t3,&off,&dl)); pkt[0]=0x24;
   CHECK(!ntp_compute(pkt,40,t0,t3,&off,&dl));
+
+  /* ---- 检查更新相关 ---- */
+  CHECK(ver_newer("1.2","1.1")); CHECK(!ver_newer("1.1","1.1")); CHECK(!ver_newer("1.0","1.1"));
+  CHECK(ver_newer("1.10","1.9")); CHECK(ver_newer("v2.0.0","1.9.9")); CHECK(!ver_newer("1.1.0","1.1"));
+  CHECK(ver_newer("1.1.1","1.1")); CHECK(!ver_newer("abc","1.1")); CHECK(!ver_newer("","1.1"));
+  { char o[64];
+    const char* js="{\"notes\":\"含 \\\"version\\\": 9.9 的说明\",\"version\" : \"1.2\", \"download\":{\"windows\":\"https://x/w.exe\"},\"url\":\"https://x/\"}";
+    CHECK(json_str(js,"version",o,64) && !strcmp(o,"1.2"));          /* 不会误匹配 notes 值里的文字 */
+    CHECK(json_str(js,"windows",o,64) && !strcmp(o,"https://x/w.exe")); /* 嵌套对象里的键 */
+    CHECK(json_str(js,"url",o,64) && !strcmp(o,"https://x/"));
+    CHECK(json_str(js,"notes",o,64) && !strcmp(o,"含 \"version\": 9.9 的说明"));
+    CHECK(!json_str(js,"linux",o,64));
+    CHECK(json_str("{\"n\":\"a\\nb\\u4e16\\ud83d\\ude00\"}","n",o,64) && !strcmp(o,"a\nb世😀"));
+    CHECK(!json_str("{\"n\":5}","n",o,64));                           /* 非字符串 */
+    CHECK(!json_str("{\"n\":\"abc",   "n",o,64));                     /* 截断 */
+    { char z[16]="xx"; CHECK(!json_str("{\"n\":\"abc","n",z,16) && z[0]==0); }   /* 失败时输出被清空 */
+    CHECK(json_complete("{\"a\":1}  \n")); CHECK(!json_complete("{\"a\":1")); CHECK(!json_complete(""));
+    char small[4]; CHECK(json_str("{\"n\":\"abcdefgh\"}","n",small,4) && !strcmp(small,"abc")); /* 不越界 */
+  }
   printf(bad?"测试失败\n":"核心逻辑测试全部通过\n");
   return bad;
 }

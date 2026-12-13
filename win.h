@@ -51,6 +51,7 @@ API(kernel32, BOOL, SystemTimeToTzSpecificLocalTime, (const TIME_ZONE_INFORMATIO
 API(kernel32, DWORD, GetTimeZoneInformation, (TIME_ZONE_INFORMATION*))
 API(kernel32, HANDLE, CreateThread, (PVOID, __SIZE_TYPE__, THREADPROC, PVOID, DWORD, DWORD*))
 API(kernel32, BOOL, CloseHandle, (HANDLE))
+API(kernel32, int, MultiByteToWideChar, (UINT, DWORD, const char*, int, LPWSTR, int))
 /* advapi32 */
 API(advapi32, LONG, RegOpenKeyExW, (HKEY, LPCWSTR, DWORD, DWORD, HKEY*))
 API(advapi32, LONG, RegCreateKeyExW, (HKEY, LPCWSTR, DWORD, PVOID, DWORD, DWORD, PVOID, HKEY*, DWORD*))
@@ -86,6 +87,7 @@ API(user32, int, DrawTextW, (HDC, LPCWSTR, int, RECT*, UINT))
 API(user32, HDC, GetDC, (HWND))
 API(user32, int, ReleaseDC, (HWND, HDC))
 API(user32, BOOL, SetProcessDPIAware, (void))
+API(user32, int, MessageBoxW, (HWND, LPCWSTR, LPCWSTR, UINT))
 APIC(user32, int, wsprintfW, (LPWSTR, LPCWSTR, ...))
 /* gdi32 */
 API(gdi32, HFONT, CreateFontW, (int, int, int, int, int, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, LPCWSTR))
@@ -102,6 +104,19 @@ API(gdi32, HBITMAP, CreateCompatibleBitmap, (HDC, int, int))
 API(gdi32, BOOL, BitBlt, (HDC, int, int, int, int, HDC, int, int, DWORD))
 API(gdi32, BOOL, DeleteDC, (HDC))
 API(gdi32, int, GetDeviceCaps, (HDC, int))
+/* shell32 */
+API(shell32, HINSTANCE, ShellExecuteW, (HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, int))
+/* winhttp(Windows 7 自带;检查更新用) */
+API(winhttp, HANDLE, WinHttpOpen, (LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD))
+API(winhttp, BOOL, WinHttpSetTimeouts, (HANDLE, int, int, int, int))
+API(winhttp, BOOL, WinHttpSetOption, (HANDLE, DWORD, PVOID, DWORD))
+API(winhttp, HANDLE, WinHttpConnect, (HANDLE, LPCWSTR, DWORD, DWORD))
+API(winhttp, HANDLE, WinHttpOpenRequest, (HANDLE, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, PVOID, DWORD))
+API(winhttp, BOOL, WinHttpSendRequest, (HANDLE, LPCWSTR, DWORD, PVOID, DWORD, DWORD, UINT_PTR))
+API(winhttp, BOOL, WinHttpReceiveResponse, (HANDLE, PVOID))
+API(winhttp, BOOL, WinHttpQueryHeaders, (HANDLE, DWORD, LPCWSTR, PVOID, DWORD*, DWORD*))
+API(winhttp, BOOL, WinHttpReadData, (HANDLE, PVOID, DWORD, DWORD*))
+API(winhttp, BOOL, WinHttpCloseHandle, (HANDLE))
 /* comctl32 */
 API(comctl32, void, InitCommonControls, (void))
 /* ws2_32 */
@@ -132,6 +147,7 @@ enum {
     DT_LEFT = 0, DT_RIGHT = 2, DT_VCENTER = 4, DT_WORDBREAK = 0x10, DT_SINGLELINE = 0x20, DT_NOPREFIX = 0x800,
     DT_END_ELLIPSIS = 0x8000, TRANSPARENT = 1, NULL_PEN = 8, LOGPIXELSX = 88, SRCCOPY = 0x00CC0020,
     KEY_READ = 0x20019, KEY_WRITE = 0x20006, KEY_WOW64_64KEY = 0x100, REG_DWORD = 4,
+    MB_YESNO = 4, MB_ICONINFORMATION = 0x40, MB_ICONQUESTION = 0x20, IDYES = 6, CP_UTF8 = 65001,
     IDC_ARROW = 32512, CS_HREDRAW = 2, CS_VREDRAW = 1
 };
 #define CW_USEDEFAULT ((int)0x80000000)

@@ -11,6 +11,12 @@ __attribute__((optnone, noinline)) void* memcpy(void* d, const void* s, __SIZE_T
     BYTE* p = (BYTE*)d; const BYTE* q = (const BYTE*)s; while (n--) *p++ = *q++; return d;
 }
 
+/* ---------- 版本 / 更新地址 ---------- */
+#define APP_VERSION "2.1"
+#define APP_VERSION_W L"2.1"
+/* 更新地址槽:未配置时保持占位符;set_update_url.py 可直接改写已编译的 exe 里的这个槽。volatile 防止被编译器折叠。 */
+static volatile char UPDATE_SLOT[264] = "WCUPDSLThttps://api.github.com/repos/HanYeGuGuang/WorldClock-Windows/releases/latest";   /* 前 8 字节是定位标识,URL 从第 9 字节起,最长 247 */
+
 /* ---------- 数据 ---------- */
 typedef struct { LPCWSTR name; const char* host; } Server;
 static const Server SERVERS[] = {
@@ -75,7 +81,7 @@ static const City CITIES[] = {
 /* ---------- 全局状态 ---------- */
 static TIME_ZONE_INFORMATION g_tz[NCITIES];
 static BYTE g_tzok[NCITIES];
-static HWND g_hwnd, g_combo, g_btn;
+static HWND g_hwnd, g_combo, g_btn, g_btn2;
 static HFONT fBig, fMid, fName, fSmall, fRow, fUI;
 static HBRUSH bBg, bCard, bLine;
 static HPEN pCard;
@@ -90,8 +96,10 @@ static int g_statusOk = 0;
 static struct { int ok; i64 offset, delay; int server; } g_res;
 
 #define WM_SYNCDONE (WM_APP + 1)
+#define WM_UPDATEDONE (WM_APP + 2)
 #define ID_COMBO 101
 #define ID_SYNC 102
+#define ID_UPDATE 103
 #define TIMER_TICK 1
 #define TIMER_SYNC 2
 
@@ -227,6 +235,97 @@ static void on_sync_done(void) {
     InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
+/* ---------- 检查更新(WinHTTP) ---------- */
+enum { UPD_NONE = 0, UPD_NEWER, UPD_LATEST, UPD_ERROR, UPD_UNSET };
+static struct { int state, silent; char version[48], url[400], notes[512]; } g_upd;
+static volatile int g_updbusy = 0;
+
+static int starts(const char* s, const char* p) { while (*p) if (*s++ != *p++) return 0; return 1; }
+
+/* 仅支持 http/https;主机和路径只允许可打印 ASCII(无空格) */
+static int http_get(const char* url, char* body, int cap) {
+    int secure = 1; DWORD port = 443;
+    if (starts(url, "https://")) url += 8;
+    else if (starts(url, "http://")) { url += 7; secure = 0; port = 80; }
+    else return 0;
+    WCHAR host[128], path[512]; int hn = 0, pn = 0;
+    while (*url && *url != '/' && *url != ':') { if (hn >= 127 || (BYTE)*url <= 32 || (BYTE)*url > 126) return 0; host[hn++] = (WCHAR)*url++; }
+    host[hn] = 0; if (!hn) return 0;
+    if (*url == ':') { url++; port = 0; while (*url >= '0' && *url <= '9') port = port * 10 + (DWORD)(*url++ - '0'); if (!port || port > 65535) return 0; }
+    if (!*url) path[pn++] = '/';
+    while (*url) { if (pn >= 511 || (BYTE)*url <= 32 || (BYTE)*url > 126) return 0; path[pn++] = (WCHAR)*url++; }
+    path[pn] = 0;
+
+    int ok = 0, n = 0;
+    HANDLE s = WinHttpOpen(L"WorldClock/" APP_VERSION_W, 0 /*默认代理*/, NULL, NULL, 0), c = NULL, r = NULL;
+    if (!s) return 0;
+    WinHttpSetTimeouts(s, 5000, 5000, 6000, 6000);
+    if (secure) { DWORD protos = 0xA80; WinHttpSetOption(s, 84 /*SECURE_PROTOCOLS*/, &protos, 4); }  /* 启用 TLS 1.0/1.1/1.2;Win7 需已装 TLS1.2 更新 */
+    c = WinHttpConnect(s, host, port, 0);
+    if (c) r = WinHttpOpenRequest(c, L"GET", path, NULL, NULL, NULL, secure ? 0x00800000 : 0);
+    if (r && WinHttpSendRequest(r, NULL, 0, NULL, 0, 0, 0) && WinHttpReceiveResponse(r, NULL)) {
+        DWORD code = 0, sz = 4;
+        if (WinHttpQueryHeaders(r, 19 | 0x20000000 /*STATUS_CODE|NUMBER*/, NULL, &code, &sz, NULL) && code == 200) {
+            DWORD got = 0;
+            while (n < cap - 1 && WinHttpReadData(r, body + n, (DWORD)(cap - 1 - n), &got) && got > 0) n += (int)got;
+            body[n] = 0; ok = n > 0;
+        }
+    }
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    return ok;
+}
+
+static DWORD __stdcall UpdateThread(PVOID arg) {
+    static char body[131072]; (void)arg;          /* GitHub 发布信息含资源列表,可能有十几 KB */
+    g_upd.version[0] = g_upd.url[0] = g_upd.notes[0] = 0;
+    char url[256]; int i = 0;
+    for (; i < 247 && UPDATE_SLOT[8 + i]; i++) url[i] = UPDATE_SLOT[8 + i];
+    url[i] = 0;
+    if (!starts(url, "https://") && !starts(url, "http://")) g_upd.state = UPD_UNSET;
+    else if (!http_get(url, body, sizeof(body)) || !json_complete(body) || (!json_str(body, "version", g_upd.version, sizeof(g_upd.version)) && !json_str(body, "tag_name", g_upd.version, sizeof(g_upd.version))))
+        g_upd.state = UPD_ERROR;
+    else {
+        if (!json_str(body, "windows", g_upd.url, sizeof(g_upd.url)) && !json_str(body, "html_url", g_upd.url, sizeof(g_upd.url)))
+            json_str(body, "url", g_upd.url, sizeof(g_upd.url));      /* 先 GitHub 发布页 html_url;其次自建 version.json 的 url(GitHub 的 url 字段是接口地址,不能用) */
+        if (!json_str(body, "notes", g_upd.notes, sizeof(g_upd.notes))) json_str(body, "body", g_upd.notes, sizeof(g_upd.notes));
+        g_upd.state = ver_newer(g_upd.version, APP_VERSION) ? UPD_NEWER : UPD_LATEST;
+    }
+    g_updbusy = 0;
+    PostMessageW(g_hwnd, WM_UPDATEDONE, 0, 0);
+    return 0;
+}
+
+/* silent=1:启动时自动检查,只有发现新版本才弹窗;silent=0:手动检查,任何结果都提示 */
+static void start_update_check(int silent) {
+    if (g_updbusy) return;
+    g_updbusy = 1; g_upd.silent = silent; g_upd.state = UPD_NONE;
+    HANDLE t = CreateThread(NULL, 0, UpdateThread, NULL, 0, NULL);
+    if (t) CloseHandle(t); else g_updbusy = 0;
+}
+
+static void on_update_done(void) {
+    static WCHAR msg[1400], tmp[600];            /* 静态:避免大栈帧触发 __chkstk(无运行库);仅界面线程使用 */
+    int p = 0;
+    if (g_upd.state == UPD_NEWER) {
+        p = wcat(msg, 0, L"发现新版本 v");
+        for (const char* q = ver_show(g_upd.version); *q && p < 100; q++) { msg[p++] = (WCHAR)(BYTE)*q; } msg[p] = 0;
+        p = wcat(msg, p, L"(当前 v" APP_VERSION_W L")\n\n");
+        if (g_upd.notes[0] && MultiByteToWideChar(CP_UTF8, 0, g_upd.notes, -1, tmp, 600) > 0) { p = wcat(msg, p, tmp); p = wcat(msg, p, L"\n\n"); }
+        p = wcat(msg, p, L"是否现在前往下载?");
+        if (MessageBoxW(g_hwnd, msg, L"世界时钟 · 检查更新", MB_YESNO | MB_ICONQUESTION) == IDYES &&
+            (starts(g_upd.url, "https://") || starts(g_upd.url, "http://")) &&
+            MultiByteToWideChar(CP_UTF8, 0, g_upd.url, -1, tmp, 600) > 0)
+            ShellExecuteW(NULL, L"open", tmp, NULL, NULL, SW_SHOW);
+        return;
+    }
+    if (g_upd.silent) return;
+    if (g_upd.state == UPD_LATEST) MessageBoxW(g_hwnd, L"已是最新版本 v" APP_VERSION_W, L"世界时钟 · 检查更新", MB_ICONINFORMATION);
+    else if (g_upd.state == UPD_UNSET) MessageBoxW(g_hwnd, L"尚未配置更新地址。\n请用 set_update_url.py 写入你的 version.json 地址。", L"世界时钟 · 检查更新", MB_ICONINFORMATION);
+    else MessageBoxW(g_hwnd, L"检查更新失败(未联网,或更新地址不可用)。", L"世界时钟 · 检查更新", MB_ICONINFORMATION);
+}
+
 /* ---------- 布局 / 绘制 ---------- */
 static int hdr_h(void) { return sc(196); }
 static int row_pitch(void) { return sc(64); }
@@ -246,10 +345,11 @@ static void scroll_to(int pos) { g_scroll = pos; update_scroll(); InvalidateRect
 
 static void layout(void) {
     if (!g_combo) return;
-    int btnw = sc(100), gap = sc(8), m = sc(16);
-    int cw = g_cw - 2 * m - btnw - gap; if (cw < sc(120)) cw = sc(120);
+    int btnw = sc(88), gap = sc(8), m = sc(16);
+    int cw = g_cw - 2 * m - 2 * btnw - 2 * gap; if (cw < sc(100)) cw = sc(100);
     MoveWindow(g_combo, m, sc(114), cw, sc(300), TRUE);
-    MoveWindow(g_btn, g_cw - m - btnw, sc(113), btnw, sc(28), TRUE);
+    MoveWindow(g_btn, m + cw + gap, sc(113), btnw, sc(28), TRUE);
+    MoveWindow(g_btn2, m + cw + gap + btnw + gap, sc(113), btnw, sc(28), TRUE);
 }
 
 static void text(HDC dc, HFONT f, COLORREF c, LPCWSTR s, int l, int t, int r, int b, UINT fl) {
@@ -307,6 +407,7 @@ static void paint(HDC wdc) {
     wsprintfW(date, L"%d年%d月%d日 星期%s   %s", lt.wYear, lt.wMonth, lt.wDay, WEEK[lt.wDayOfWeek % 7],
               r == 2 ? cur.DaylightName : cur.StandardName);
     text(dc, fSmall, COL_MUTE, L"本机当前时间", m, sc(8), g_cw - m, sc(26), DT_LEFT | DT_SINGLELINE);
+    text(dc, fSmall, COL_MUTE, L"v" APP_VERSION_W, m, sc(8), g_cw - m, sc(26), DT_RIGHT | DT_SINGLELINE);
     text(dc, fBig, COL_TEXT, big, m, sc(26), g_cw - m, sc(88), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     text(dc, fMid, COL_MUTE, date, m, sc(88), g_cw - m, sc(112), DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
     text(dc, fSmall, g_statusOk == 1 ? COL_OK : (g_statusOk == 2 ? COL_BAD : COL_MUTE), g_status,
@@ -324,6 +425,9 @@ static void make_children(HWND hwnd) {
                               0, 0, 100, 100, hwnd, (HMENU)(__INTPTR_TYPE__)ID_COMBO, hi, NULL);
     g_btn = CreateWindowExW(0, L"BUTTON", L"立即同步", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                             0, 0, 100, 28, hwnd, (HMENU)(__INTPTR_TYPE__)ID_SYNC, hi, NULL);
+    g_btn2 = CreateWindowExW(0, L"BUTTON", L"检查更新", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                             0, 0, 100, 28, hwnd, (HMENU)(__INTPTR_TYPE__)ID_UPDATE, hi, NULL);
+    SendMessageW(g_btn2, WM_SETFONT, (WPARAM)fUI, TRUE);
     SendMessageW(g_combo, WM_SETFONT, (WPARAM)fUI, TRUE);
     SendMessageW(g_btn, WM_SETFONT, (WPARAM)fUI, TRUE);
     SendMessageW(g_combo, CB_ADDSTRING, 0, (LPARAM)L"自动(依次尝试常用服务器)");
@@ -396,7 +500,9 @@ static LRESULT __stdcall WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_COMMAND:
-        if (LOWORD(wp) == ID_SYNC && HIWORD(wp) == BN_CLICKED) {
+        if (LOWORD(wp) == ID_UPDATE && HIWORD(wp) == BN_CLICKED) {
+            start_update_check(0);
+        } else if (LOWORD(wp) == ID_SYNC && HIWORD(wp) == BN_CLICKED) {
             start_sync();
         } else if (LOWORD(wp) == ID_COMBO && HIWORD(wp) == CBN_SELCHANGE) {
             int s = (int)SendMessageW(g_combo, CB_GETCURSEL, 0, 0);
@@ -405,6 +511,9 @@ static LRESULT __stdcall WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_SYNCDONE:
         on_sync_done();
+        return 0;
+    case WM_UPDATEDONE:
+        on_update_done();
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
@@ -455,6 +564,7 @@ void WinMainCRTStartup(void) {
     SetTimer(w, TIMER_TICK, 100, NULL);
     SetTimer(w, TIMER_SYNC, 600000, NULL);
     start_sync();
+    start_update_check(1);                 /* 每次打开自动静默检查更新 */
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {

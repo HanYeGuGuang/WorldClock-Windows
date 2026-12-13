@@ -12,5 +12,5 @@ clang --target=$T -O2 -Wall -Wextra -ffreestanding -fno-builtin -fno-stack-prote
   -fno-unwind-tables -fshort-wchar $EXTRA -c main.c -o $O/main.obj
 lld-link /nologo /subsystem:windows,6.01 /entry:WinMainCRTStartup /machine:$MACH /nodefaultlib /opt:ref /opt:icf \
   /manifest:embed /manifestinput:app.manifest /manifestuac:no /out:$O/WorldClock.exe \
-  $O/main.obj $O/app.res $O/kernel32.lib $O/user32.lib $O/gdi32.lib $O/advapi32.lib $O/ws2_32.lib $O/comctl32.lib
+  $O/main.obj $O/app.res $O/*.lib
 ls -l $O/WorldClock.exe
